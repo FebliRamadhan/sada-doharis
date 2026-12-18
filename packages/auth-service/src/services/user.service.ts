@@ -87,6 +87,25 @@ export class DirectoryMismatchError extends ForbiddenError {
   }
 }
 
+/**
+ * Akun dinonaktifkan admin. Dilempar setelah password terbukti benar, jadi
+ * bukan kegagalan login yang dihitung ke lockout. Berlaku juga untuk pegawai
+ * internal (LDAP): sebelumnya hanya login password lokal yang memeriksanya,
+ * sehingga "nonaktifkan akun" tidak menghentikan pegawai internal sama sekali.
+ */
+export class InactiveAccountError extends UnauthorizedError {
+  constructor() {
+    super('User account is inactive');
+  }
+}
+
+function assertActive(user: { id: string; isActive?: boolean | null }): void {
+  // Hanya `false` eksplisit yang menolak: kolomnya NOT NULL default true di DB.
+  if (user.isActive !== false) return;
+  logger.warn('Login attempt on inactive account', { userId: user.id });
+  throw new InactiveAccountError();
+}
+
 /** Direktori LDAP tak terjangkau: gagal tertutup, bukan "password salah". */
 function ldapUnavailable(): AppError {
   return new AppError(
@@ -228,6 +247,7 @@ export const userService = {
           });
           logger.info('Internal user created via LDAP', { userId: user.id });
         } else {
+          assertActive(user);
           // Always update email to fix legacy @internal entries
           user = await prisma.user.update({
             where: { id: user.id },
@@ -261,6 +281,7 @@ export const userService = {
       } catch (error) {
         // Bukan salah password: jangan dihitung ke lockout.
         if (error instanceof DirectoryMismatchError) throw error;
+        if (error instanceof InactiveAccountError) throw error;
         if (error instanceof LdapAuthError && error.failure === 'unavailable') {
           throw ldapUnavailable();
         }
@@ -287,9 +308,7 @@ export const userService = {
       throw new UnauthorizedError('Invalid credentials');
     }
 
-    if (!user.isActive) {
-      throw new UnauthorizedError('User account is inactive');
-    }
+    assertActive(user);
 
     await resetFailedAttempts(user.id);
     logger.info('User logged in', { userId: user.id });
@@ -336,7 +355,10 @@ export const userService = {
       },
     });
 
-    if (user) await assertDirectoryMatches(user, directory);
+    if (user) {
+      await assertDirectoryMatches(user, directory);
+      assertActive(user);
+    }
 
     if (!user) {
       user = await prisma.user.create({

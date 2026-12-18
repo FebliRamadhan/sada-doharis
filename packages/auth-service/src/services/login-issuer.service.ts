@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
-import { sendSuccess } from '@sada/shared';
+import { ForbiddenError, sendSuccess } from '@sada/shared';
 import { prisma } from '../config/database.js';
 import { getRedis } from '../config/redis.js';
 import { tokenService } from './token.service.js';
@@ -9,12 +9,39 @@ import { auditService, AUDIT_ACTIONS } from './audit.service.js';
 import { userService } from './user.service.js';
 import { isAdminEmail } from '../middleware/adminGuard.js';
 import { getPasswordExpiry, type PasswordExpirySubject } from './password-expiry.service.js';
+import { isMfaEnrollmentNetwork } from '../utils/ip-range.js';
 
 const MFA_PENDING_TTL = parseInt(process.env['MFA_PENDING_TTL'] ?? '300', 10);
 
 export const MFA_PENDING_PREFIX = 'mfa_pending:';
 export const MFA_SETUP_PREFIX = 'mfa_setup:';
 export const PWD_CHANGE_PREFIX = 'pwd_change:';
+
+export const MFA_ENROLLMENT_BLOCKED_MESSAGE =
+  'Aktivasi MFA pertama hanya dapat dilakukan dari jaringan kantor atau VPN Kementerian PANRB.';
+
+/**
+ * Aktivasi MFA pertama hanya dari jaringan kantor/VPN (MFA_ENROLL_ALLOWED_CIDRS).
+ *
+ * Akun internal yang belum punya MFA dipaksa mendaftar setelah password
+ * benar. Tanpa batas jaringan, siapa pun yang memegang password curian dapat
+ * memasang TOTP miliknya sendiri dan mengunci pemilik asli (insiden 6 Des
+ * 2026). Dari luar kantor, password saja tidak cukup untuk mengikat faktor
+ * kedua.
+ */
+export function assertMfaEnrollmentAllowed(
+  userId: string,
+  ctx: { ip?: string; userAgent?: string } = {}
+): void {
+  if (isMfaEnrollmentNetwork(ctx.ip)) return;
+  void auditService.log({
+    action: AUDIT_ACTIONS.MFA_ENROLLMENT_BLOCKED,
+    userId,
+    ip: ctx.ip,
+    userAgent: ctx.userAgent,
+  });
+  throw new ForbiddenError(MFA_ENROLLMENT_BLOCKED_MESSAGE);
+}
 
 export interface MfaTicketData {
   userId: string;
@@ -92,7 +119,8 @@ export async function issueUserLogin(opts: {
 export async function maybeRequireMfa(
   res: Response,
   user: { id: string; userType: string; mfaEnabled?: boolean },
-  scopes: string[]
+  scopes: string[],
+  ctx: { ip?: string; userAgent?: string } = {}
 ): Promise<boolean> {
   // Kill-switch for emergencies; default ON.
   const required = process.env['MFA_REQUIRED_INTERNAL'] !== 'false';
@@ -106,6 +134,7 @@ export async function maybeRequireMfa(
     await redis.setex(`${MFA_PENDING_PREFIX}${ticket}`, MFA_PENDING_TTL, JSON.stringify(data));
     sendSuccess(res, { mfa_required: true, mfa_ticket: ticket });
   } else {
+    assertMfaEnrollmentAllowed(user.id, ctx);
     await redis.setex(`${MFA_SETUP_PREFIX}${ticket}`, MFA_PENDING_TTL, JSON.stringify(data));
     sendSuccess(res, { mfa_setup_required: true, mfa_ticket: ticket });
   }
