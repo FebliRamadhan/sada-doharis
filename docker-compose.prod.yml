@@ -207,6 +207,14 @@ services:
       - MFA_ISSUER=${MFA_ISSUER:-SADA SSO}
       - MFA_REQUIRED_INTERNAL=${MFA_REQUIRED_INTERNAL:-true}
       - MFA_PENDING_TTL=${MFA_PENDING_TTL:-300}
+      # Aktivasi MFA pertama hanya dari jaringan ini (CSV CIDR; default RFC 1918)
+      - MFA_ENROLL_ALLOWED_CIDRS=${MFA_ENROLL_ALLOWED_CIDRS:-}
+      # Rem login per IP (login-guard.service); jaringan kantor dikecualikan
+      - LOGIN_GUARD_EXEMPT_CIDRS=${LOGIN_GUARD_EXEMPT_CIDRS:-}
+      - LOGIN_IP_MAX_FAILURES=${LOGIN_IP_MAX_FAILURES:-10}
+      - LOGIN_IP_WINDOW_SECONDS=${LOGIN_IP_WINDOW_SECONDS:-900}
+      - LOGIN_IP_MAX_ACCOUNTS=${LOGIN_IP_MAX_ACCOUNTS:-5}
+      - LOGIN_IP_ACCOUNT_WINDOW_SECONDS=${LOGIN_IP_ACCOUNT_WINDOW_SECONDS:-3600}
       # Pendaftaran mandiri (POST /auth/register) — default MATI, harus 'true' eksplisit
       - REGISTRATION_ENABLED=${REGISTRATION_ENABLED:-false}
       # Masa Berlaku Password LDAP — mati selama PASSWORD_EXPIRY_START kosong

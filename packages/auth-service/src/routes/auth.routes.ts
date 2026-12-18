@@ -23,8 +23,34 @@ import {
 import { auditService, AUDIT_ACTIONS } from '../services/audit.service.js';
 import { isAdminEmail } from '../middleware/adminGuard.js';
 import { csrfProtect } from '../middleware/csrf.js';
+import { loginGuard } from '../services/login-guard.service.js';
+import { InactiveAccountError } from '../services/user.service.js';
 
 const router = Router();
+
+/**
+ * Jalankan login di balik rem per IP (login-guard.service). Hanya kegagalan
+ * kredensial yang dihitung; akun nonaktif (password benar), direktori tidak
+ * cocok, atau LDAP mati bukan tanda tebak-tebakan password.
+ */
+async function guardedLogin<T>(
+  req: Request,
+  identifier: string,
+  attempt: () => Promise<T>
+): Promise<T> {
+  const userAgent = req.headers['user-agent'];
+  await loginGuard.check(req.ip, identifier, userAgent);
+  try {
+    const result = await attempt();
+    await loginGuard.recordSuccess(identifier);
+    return result;
+  } catch (error) {
+    if (error instanceof UnauthorizedError && !(error instanceof InactiveAccountError)) {
+      await loginGuard.recordFailure(req.ip, identifier, userAgent);
+    }
+    throw error;
+  }
+}
 
 /**
  * Self-service registration (POST /auth/register) is OFF unless explicitly
@@ -159,11 +185,19 @@ router.post('/login', csrfProtect, async (req: Request, res: Response, next: Nex
       throw new ValidationError('Invalid request', parsed.error.flatten().fieldErrors);
     }
 
-    const user = await userService.loginWithPassword(parsed.data.email, parsed.data.password);
+    const user = await guardedLogin(req, parsed.data.email, () =>
+      userService.loginWithPassword(parsed.data.email, parsed.data.password)
+    );
 
     // MFA gate (INTERNAL users): if required, response is sent here and no token is issued.
     const scopes = ['profile', 'email'];
-    if (await maybeRequireMfa(res, user, scopes)) return;
+    if (
+      await maybeRequireMfa(res, user, scopes, {
+        ip: req.ip,
+        userAgent: req.headers['user-agent'],
+      })
+    )
+      return;
     // Masa Berlaku Password: hanya tercapai di sini bila MFA dimatikan.
     if (await maybeRequirePasswordChange(res, user, scopes)) return;
 
@@ -264,11 +298,19 @@ router.post('/ldap/login', csrfProtect, async (req: Request, res: Response, next
       throw new ValidationError('Invalid request', parsed.error.flatten().fieldErrors);
     }
 
-    const user = await userService.loginWithLdap(parsed.data.username, parsed.data.password);
+    const user = await guardedLogin(req, parsed.data.username, () =>
+      userService.loginWithLdap(parsed.data.username, parsed.data.password)
+    );
 
     // MFA gate (INTERNAL users): if required, response is sent here and no token is issued.
     const scopes = ['profile', 'email', 'internal'];
-    if (await maybeRequireMfa(res, user, scopes)) return;
+    if (
+      await maybeRequireMfa(res, user, scopes, {
+        ip: req.ip,
+        userAgent: req.headers['user-agent'],
+      })
+    )
+      return;
     // Masa Berlaku Password: hanya tercapai di sini bila MFA dimatikan.
     if (await maybeRequirePasswordChange(res, user, scopes)) return;
 

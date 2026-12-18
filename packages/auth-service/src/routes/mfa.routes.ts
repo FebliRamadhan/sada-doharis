@@ -15,6 +15,7 @@ import {
   peekMfaTicket,
   deleteMfaTicket,
   bumpMfaAttempts,
+  assertMfaEnrollmentAllowed,
   MFA_MAX_ATTEMPTS,
   MFA_PENDING_PREFIX,
   MFA_SETUP_PREFIX,
@@ -146,6 +147,8 @@ router.post(
 
       const user = await prisma.user.findUnique({ where: { id: data.userId } });
       if (!user) throw new UnauthorizedError('Account not found.');
+      // Tiket bisa didapat di dalam kantor lalu dipakai dari luar: periksa lagi.
+      assertMfaEnrollmentAllowed(user.id, { ip: req.ip, userAgent: req.headers['user-agent'] });
 
       const { secret, uri } = mfaService.generateSecret(user.email);
       // Persist the (encrypted) pending secret; mfaEnabled stays false until confirmed.
@@ -185,6 +188,7 @@ router.post(
 
       const user = await prisma.user.findUnique({ where: { id: data.userId } });
       if (!user || !user.mfaSecret) throw new UnauthorizedError('Start MFA setup first.');
+      assertMfaEnrollmentAllowed(user.id, { ip: req.ip, userAgent: req.headers['user-agent'] });
 
       const secret = mfaService.decryptSecret(user.mfaSecret);
       if (!mfaService.verifyTotp(secret, code)) {
